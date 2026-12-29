@@ -258,19 +258,21 @@ defmodule Xogmios.ChainSyncTest do
     end
 
     @impl true
-    def handle_info({:test_message, caller, _ref}, state) do
-      send(caller, {:ok, "test_response"})
+    def handle_info(:test_message, state) do
+      {:reply, "test_response", state}
+    end
+
+    @impl true
+    def handle_info(:error_message, state) do
+      # Simulate an error by sending tagged error directly to the caller
+      ref = Map.get(state, :caller_ref)
+      caller = Map.get(state, :caller)
+      send(caller, {ref, {:error, "test_error"}})
       {:ok, state}
     end
 
     @impl true
-    def handle_info({:error_message, caller, _ref}, state) do
-      send(caller, {:error, "test_error"})
-      {:ok, state}
-    end
-
-    @impl true
-    def handle_info({:timeout_message, _caller, _ref}, state) do
+    def handle_info(:timeout_message, state) do
       # Don't respond to simulate timeout
       {:ok, state}
     end
@@ -289,6 +291,21 @@ defmodule Xogmios.ChainSyncTest do
       assert is_pid(pid)
 
       assert {:error, "test_error"} = Xogmios.ChainSync.call(pid, :error_message)
+    end
+
+    test "ignores unrelated messages in the caller's mailbox" do
+      pid = start_supervised!({DummyClientWithCall, url: @ws_url, test_handler: self()})
+
+      send(self(), {:ok, :unrelated})
+      send(self(), {:error, :unrelated})
+      send(self(), {make_ref(), {:ok, :stale_response}})
+
+      assert {:ok, "test_response"} = Xogmios.ChainSync.call(pid, :test_message)
+
+      # The unrelated messages stay in the mailbox
+      assert_received {:ok, :unrelated}
+      assert_received {:error, :unrelated}
+      assert_received {_ref, {:ok, :stale_response}}
     end
 
     test "times out after 5 seconds" do

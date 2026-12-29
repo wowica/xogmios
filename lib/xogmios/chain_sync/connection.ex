@@ -8,6 +8,39 @@ defmodule Xogmios.ChainSync.Connection do
   alias Xogmios.ChainSync.Messages
   alias Xogmios.HealthCheck
 
+  @doc false
+  # Handles messages from `Xogmios.ChainSync.call/2`. Stores caller/ref in state
+  # and passes only the bare message to the user's handle_info callback.
+  def handle_call_message(message, caller, ref, state) do
+    state = Map.merge(state, %{caller: caller, caller_ref: ref})
+
+    if function_exported?(state.handler, :handle_info, 2) do
+      case state.handler.handle_info(message, state) do
+        {:reply, reply, new_state} ->
+          send(caller, {ref, {:ok, reply}})
+          {:ok, clear_caller(new_state)}
+
+        {:ok, :next_block, new_state} ->
+          {:reply, {:text, Messages.next_block()}, clear_caller(new_state)}
+
+        {:ok, new_state} ->
+          {:ok, clear_caller(new_state)}
+
+        {:close, new_state} ->
+          {:close, "finished", clear_caller(new_state)}
+
+        response ->
+          Logger.warning("Invalid response from handle_info: #{inspect(response)}")
+          {:ok, clear_caller(state)}
+      end
+    else
+      Logger.warning("Unhandled info message #{inspect(message)}")
+      {:ok, clear_caller(state)}
+    end
+  end
+
+  defp clear_caller(state), do: %{state | caller: nil, caller_ref: nil}
+
   defmacro __using__(_opts) do
     quote do
       @behaviour :banana_websocket_client
@@ -106,6 +139,11 @@ defmodule Xogmios.ChainSync.Connection do
       @impl true
       def websocket_handle(_message, _conn, state) do
         {:ok, state}
+      end
+
+      @impl true
+      def websocket_info({:xogmios_call, message, caller, ref}, _conn, state) do
+        Xogmios.ChainSync.Connection.handle_call_message(message, caller, ref, state)
       end
 
       @impl true

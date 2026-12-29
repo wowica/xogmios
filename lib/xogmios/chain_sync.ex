@@ -75,12 +75,16 @@ defmodule Xogmios.ChainSync do
   Invoked when a message is sent to the process. This callback is optional.
 
   Return type is the same as `c:handle_block/2` and `c:handle_rollback/2`.
+
+  Additionally, when invoked via `call/2`, returning `{:reply, reply, new_state}`
+  will send `reply` back to the caller.
   """
   @callback handle_info(message :: term(), state) ::
               {:ok, :next_block, new_state}
               | {:ok, new_state}
               | {:close, new_state}
-            when state: term(), new_state: term()
+              | {:reply, reply, new_state}
+            when state: term(), new_state: term(), reply: term()
 
   @optional_callbacks handle_info: 2
 
@@ -126,13 +130,13 @@ defmodule Xogmios.ChainSync do
     case get_ws_pid(pid) do
       {:ok, ws_pid} ->
         ref = make_ref()
-        send(ws_pid, {message, self(), ref})
+        send(ws_pid, {:xogmios_call, message, self(), ref})
 
         receive do
-          {:ok, response} ->
+          {^ref, {:ok, response}} ->
             {:ok, response}
 
-          {:error, reason} ->
+          {^ref, {:error, reason}} ->
             {:error, reason}
         after
           5_000 -> {:error, :timeout}
@@ -322,9 +326,10 @@ defmodule Xogmios.ChainSync do
             state
           ) do
         if caller = Map.get(state, :caller) do
-          # Returns to sync caller
-          send(caller, {:ok, result["block"]})
-          {:ok, state}
+          # Returns to sync caller with ref to prevent race conditions
+          ref = Map.get(state, :caller_ref)
+          send(caller, {ref, {:ok, result["block"]}})
+          {:ok, %{state | caller: nil, caller_ref: nil}}
         else
           #
           # Add current tip to the block to allow calculating time for chainsync
