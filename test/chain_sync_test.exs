@@ -293,6 +293,21 @@ defmodule Xogmios.ChainSyncTest do
       assert {:error, "test_error"} = Xogmios.ChainSync.call(pid, :error_message)
     end
 
+    test "ignores unrelated messages in the caller's mailbox" do
+      pid = start_supervised!({DummyClientWithCall, url: @ws_url, test_handler: self()})
+
+      send(self(), {:ok, :unrelated})
+      send(self(), {:error, :unrelated})
+      send(self(), {make_ref(), {:ok, :stale_response}})
+
+      assert {:ok, "test_response"} = Xogmios.ChainSync.call(pid, :test_message)
+
+      # The unrelated messages stay in the mailbox
+      assert_received {:ok, :unrelated}
+      assert_received {:error, :unrelated}
+      assert_received {_ref, {:ok, :stale_response}}
+    end
+
     test "times out after 5 seconds" do
       pid = start_supervised!({DummyClientWithCall, url: @ws_url, test_handler: self()})
       assert is_pid(pid)
