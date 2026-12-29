@@ -5,6 +5,33 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **Fixed race condition in `ChainSync.call/2`**: The `ref` created by `make_ref()` was not used in the `receive` match, meaning any `{:ok, _}` or `{:error, _}` message from any process could be incorrectly consumed as the response. Responses are now tagged with the ref to ensure only the correct reply is matched.
+
+### Changed
+
+- **Breaking: `handle_info/2` callback for `ChainSync.call/2`**. When a message is sent via `ChainSync.call/2`, the `handle_info/2` callback now receives only the bare message (e.g., `:get_block_count`) instead of the raw `{message, caller, ref}` tuple. A new `{:reply, reply, new_state}` return type is available to send the response back to the caller. Previous usage:
+
+  ```elixir
+  def handle_info({:get_block_count, caller, _ref}, state) do
+    send(caller, {:ok, state.block_count})
+    {:ok, state}
+  end
+  ```
+
+  New usage:
+
+  ```elixir
+  def handle_info(:get_block_count, state) do
+    {:reply, state.block_count, state}
+  end
+  ```
+
+  Note: `handle_info/2` for non-`call/2` messages (i.e., regular `send` to the process) is unaffected.
+
 ## [v0.8.0](https://github.com/wowica/xogmios/releases/tag/v0.8.0) (2025-09-01)
 
 ### Added

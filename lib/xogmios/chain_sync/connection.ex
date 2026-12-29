@@ -109,6 +109,38 @@ defmodule Xogmios.ChainSync.Connection do
       end
 
       @impl true
+      def websocket_info({:xogmios_call, message, caller, ref}, _conn, state) do
+        # Intercept call/2 messages: store caller/ref in state and
+        # pass only the bare message to the user's handle_info callback.
+        state = Map.merge(state, %{caller: caller, caller_ref: ref})
+
+        if function_exported?(state.handler, :handle_info, 2) do
+          case state.handler.handle_info(message, state) do
+            {:reply, reply, new_state} ->
+              send(caller, {ref, {:ok, reply}})
+              {:ok, %{new_state | caller: nil, caller_ref: nil}}
+
+            {:ok, :next_block, new_state} ->
+              message = Messages.next_block()
+              {:reply, {:text, message}, %{new_state | caller: nil, caller_ref: nil}}
+
+            {:ok, new_state} ->
+              {:ok, %{new_state | caller: nil, caller_ref: nil}}
+
+            {:close, new_state} ->
+              {:close, "finished", %{new_state | caller: nil, caller_ref: nil}}
+
+            response ->
+              Logger.warning("Invalid response from handle_info: #{inspect(response)}")
+              {:ok, %{state | caller: nil, caller_ref: nil}}
+          end
+        else
+          Logger.warning("Unhandled info message #{inspect(message)}")
+          {:ok, %{state | caller: nil, caller_ref: nil}}
+        end
+      end
+
+      @impl true
       def websocket_info(message, _conn, state) do
         if function_exported?(state.handler, :handle_info, 2) do
           case state.handler.handle_info(message, state) do

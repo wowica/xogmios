@@ -258,19 +258,21 @@ defmodule Xogmios.ChainSyncTest do
     end
 
     @impl true
-    def handle_info({:test_message, caller, _ref}, state) do
-      send(caller, {:ok, "test_response"})
+    def handle_info(:test_message, state) do
+      {:reply, "test_response", state}
+    end
+
+    @impl true
+    def handle_info(:error_message, state) do
+      # Simulate an error by sending tagged error directly to the caller
+      ref = Map.get(state, :caller_ref)
+      caller = Map.get(state, :caller)
+      send(caller, {ref, {:error, "test_error"}})
       {:ok, state}
     end
 
     @impl true
-    def handle_info({:error_message, caller, _ref}, state) do
-      send(caller, {:error, "test_error"})
-      {:ok, state}
-    end
-
-    @impl true
-    def handle_info({:timeout_message, _caller, _ref}, state) do
+    def handle_info(:timeout_message, state) do
       # Don't respond to simulate timeout
       {:ok, state}
     end
