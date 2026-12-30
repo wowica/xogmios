@@ -177,6 +177,20 @@ defmodule ChainSyncClient do
 end
 ```
 
+#### Reconnection
+
+The server can close the connection at any time. For example, [Demeter](https://demeter.run/docs/ogmios) does this for maintenance. By default, the client connects again after 5 seconds and continues from the last block that it processed. If that block is not on the chain anymore, `handle_rollback/2` receives the point to go back to.
+
+To change this behavior, implement the `handle_disconnect/2` callback:
+
+```elixir
+@impl true
+def handle_disconnect(_reason, state) do
+  # Attempt to reconnect after 1 second
+  {:reconnect, 1_000, state}
+end
+```
+
 For other options available to start the chain sync link, see the docs for [Xogmios.start_chain_sync_link/2](https://hexdocs.pm/xogmios/Xogmios.html#start_chain_sync_link/2) function.
 
 ### State Query

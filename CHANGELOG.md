@@ -9,9 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **ChainSync reconnects after the server closes the connection**: Hosted Ogmios services such as [Demeter](https://demeter.run/docs/ogmios) can close a WebSocket at any time.
+  - When the server sent a WebSocket close frame, `handle_disconnect/2` was not called and the process stayed disconnected.
+  - When the connection closed in the middle of a block, the next connection attempt stopped the process.
+  - When the socket reported an error or a send failed, the process stopped.
+- **ChainSync continues from the last processed block after a reconnection**: Before, it started from `sync_from` (or from the current tip) again, which repeated or skipped blocks. If the last processed block is not on the chain anymore, `handle_rollback/2` receives the point to go back to.
+- **ChainSync does not start from the origin when Ogmios finds no intersection**: The client now logs an error and the process stops.
+- The health check now has a timeout. Before, a server that did not answer could block the process forever.
 - **Fixed race condition in `ChainSync.call/2`**: The `ref` created by `make_ref()` was not used in the `receive` match, meaning any `{:ok, _}` or `{:error, _}` message from any process could be incorrectly consumed as the response. Responses are now tagged with the ref to ensure only the correct reply is matched.
 
 ### Changed
+
+- **The default `handle_disconnect/2` of ChainSync now reconnects after 5 seconds**. Before, the process stayed alive without a connection. To keep the old behavior, implement the callback and return `{:ok, state}`.
 
 - **Breaking: `handle_info/2` callback for `ChainSync.call/2`**. When a message is sent via `ChainSync.call/2`, the `handle_info/2` callback now receives only the bare message (e.g., `:get_block_count`) instead of the raw `{message, caller, ref}` tuple. A new `{:reply, reply, new_state}` return type is available to send the response back to the caller. Previous usage:
 

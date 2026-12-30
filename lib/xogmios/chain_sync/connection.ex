@@ -5,8 +5,96 @@ defmodule Xogmios.ChainSync.Connection do
   """
   require Logger
 
+  alias Xogmios.ChainSync.Cursor
   alias Xogmios.ChainSync.Messages
   alias Xogmios.HealthCheck
+
+  # The key in the state of the client that holds the `Cursor`.
+  @cursor :__cursor__
+
+  @doc false
+  def put_new_cursor(state), do: Map.put_new(state, @cursor, %Cursor{})
+
+  @doc false
+  # On the first connection, starts the sync as set by `sync_from`. After that,
+  # continues from the last known points.
+  def start_message(state) do
+    case Cursor.points(state[@cursor]) do
+      [] -> Messages.initial_sync()
+      points -> Messages.find_intersection(points)
+    end
+  end
+
+  @doc false
+  def disconnected(state), do: put_cursor(state, %{state[@cursor] | synced?: false})
+
+  @doc false
+  # The server found an intersection with the points from the client.
+  def handle_intersection(intersection, state) do
+    cursor = %{state[@cursor] | synced?: true}
+    point = Cursor.to_point(intersection)
+
+    if Cursor.last(cursor) in [nil, point] do
+      state = put_cursor(state, Cursor.backward(cursor, point))
+
+      if cursor.next_block?,
+        do: {:reply, {:text, Messages.next_block_start()}, state},
+        else: {:ok, state}
+    else
+      # The last known block is not on the chain anymore.
+      handle_backward(intersection, put_cursor(state, cursor))
+    end
+  end
+
+  @doc false
+  def handle_backward(raw_point, state) do
+    point = Cursor.to_point(raw_point)
+
+    if point != nil and point == Cursor.last(state[@cursor]) do
+      # The node confirms the position of the client. There is nothing to undo.
+      {:reply, {:text, Messages.next_block()}, state}
+    else
+      cursor = Cursor.backward(state[@cursor], point)
+      raw_point |> state.handler.handle_rollback(state) |> handle_response(cursor)
+    end
+  end
+
+  @doc false
+  def handle_forward(block, state) do
+    cursor = Cursor.forward(%{state[@cursor] | synced?: true}, Cursor.to_point(block))
+    block |> state.handler.handle_block(state) |> handle_response(cursor)
+  end
+
+  @doc false
+  # A message to the process can request the next block. While there is no
+  # intersection, the request must wait: the sync sends it later.
+  def request_next_block(state) do
+    cursor = state[@cursor]
+    state = put_cursor(state, %{cursor | next_block?: true})
+
+    if cursor.synced?,
+      do: {:reply, {:text, Messages.next_block()}, state},
+      else: {:ok, state}
+  end
+
+  defp handle_response(response, cursor) do
+    case response do
+      {:ok, :next_block, new_state} ->
+        new_state = put_cursor(new_state, %{cursor | next_block?: true})
+        {:reply, {:text, Messages.next_block()}, new_state}
+
+      {:ok, new_state} ->
+        {:ok, put_cursor(new_state, %{cursor | next_block?: false})}
+
+      {:close, new_state} ->
+        {:close, "finished", put_cursor(new_state, cursor)}
+
+      response ->
+        Logger.warning("Invalid response #{inspect(response)}")
+    end
+  end
+
+  defp put_cursor(state, cursor), do: Map.put(state, @cursor, cursor)
 
   @doc false
   # Handles messages from `Xogmios.ChainSync.call/2`. Stores caller/ref in state
@@ -21,7 +109,7 @@ defmodule Xogmios.ChainSync.Connection do
           {:ok, clear_caller(new_state)}
 
         {:ok, :next_block, new_state} ->
-          {:reply, {:text, Messages.next_block()}, clear_caller(new_state)}
+          new_state |> clear_caller() |> request_next_block()
 
         {:ok, new_state} ->
           {:ok, clear_caller(new_state)}
@@ -48,7 +136,6 @@ defmodule Xogmios.ChainSync.Connection do
       require Logger
 
       @name __MODULE__
-      @reconnect_interval 5_000
 
       def child_spec(opts) do
         %{
@@ -60,8 +147,8 @@ defmodule Xogmios.ChainSync.Connection do
         }
       end
 
-      defp send_initial_sync_message do
-        start_message = Messages.initial_sync()
+      defp send_start_message(state) do
+        start_message = Xogmios.ChainSync.Connection.start_message(state)
         :banana_websocket_client.cast(self(), {:text, start_message})
       end
 
@@ -71,6 +158,7 @@ defmodule Xogmios.ChainSync.Connection do
           state
           |> Enum.into(%{})
           |> Map.merge(%{handler: __MODULE__})
+          |> Xogmios.ChainSync.Connection.put_new_cursor()
 
         {:reconnect, initial_state}
       end
@@ -80,7 +168,7 @@ defmodule Xogmios.ChainSync.Connection do
         state = Map.put(state, :ws_pid, self())
 
         with :ok <- HealthCheck.run(state.url),
-             :ok <- send_initial_sync_message() do
+             :ok <- send_start_message(state) do
           case state.handler.handle_connect(state) do
             {:ok, new_state} ->
               {:ok, new_state}
@@ -109,6 +197,8 @@ defmodule Xogmios.ChainSync.Connection do
 
       @impl true
       def ondisconnect(reason, state) do
+        state = Xogmios.ChainSync.Connection.disconnected(state)
+
         case state.handler.handle_disconnect(reason, state) do
           # Attempt to reconnect after interval in ms
           {:reconnect, reconnect_interval_in_ms, new_state} ->
@@ -120,7 +210,7 @@ defmodule Xogmios.ChainSync.Connection do
 
           # Disconnect but keeps process alive
           {:ok, state} ->
-            {:ok, state}
+            {:reconnect, :infinity, state}
         end
       end
 
@@ -151,8 +241,7 @@ defmodule Xogmios.ChainSync.Connection do
         if function_exported?(state.handler, :handle_info, 2) do
           case state.handler.handle_info(message, state) do
             {:ok, :next_block, new_state} ->
-              message = Messages.next_block()
-              {:reply, {:text, message}, new_state}
+              Xogmios.ChainSync.Connection.request_next_block(new_state)
 
             {:ok, new_state} ->
               {:ok, new_state}

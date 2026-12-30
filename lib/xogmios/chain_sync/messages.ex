@@ -84,6 +84,25 @@ defmodule Xogmios.ChainSync.Messages do
   end
 
   @doc """
+  Syncs the client to the first of the given points that is on the chain.
+
+  Each point is either a `{slot, id}` tuple or `:origin`.
+  """
+  def find_intersection(points) when is_list(points) do
+    points =
+      Enum.map(points, fn
+        :origin -> "origin"
+        {slot, id} -> %{"slot" => slot, "id" => id}
+      end)
+
+    Jason.encode!(%{
+      "jsonrpc" => "2.0",
+      "method" => "findIntersection",
+      "params" => %{"points" => points}
+    })
+  end
+
+  @doc """
   Syncs the client to the origin of the chain.
   """
   def find_origin do

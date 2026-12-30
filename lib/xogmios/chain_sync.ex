@@ -1,6 +1,25 @@
 defmodule Xogmios.ChainSync do
   @moduledoc """
   This module interfaces with the Chain Synchronization protocol.
+
+  ## Reconnection
+
+  A server, or a proxy in front of it, can close the connection at any time. When
+  this occurs, `c:handle_disconnect/2` is called. By default, the client connects
+  again after 5 seconds.
+
+  The client keeps the last points that it processed. After a reconnection, it
+  continues from the most recent of these points that is still on the chain:
+
+    * If the last processed block is still on the chain, `c:handle_block/2` receives
+      the block after it.
+    * If the last processed block is not on the chain anymore, `c:handle_rollback/2`
+      receives the point to go back to.
+    * If none of the points is on the chain, the client logs an error and the
+      process stops.
+
+  The points are kept in memory only. If the process itself restarts, it starts
+  from the `sync_from` option again.
   """
 
   alias Xogmios.ChainSync.Messages
@@ -54,7 +73,10 @@ defmodule Xogmios.ChainSync do
             when state: term(), new_state: term()
 
   @doc """
-  Invoked upon disconnecting from the server. This callback is optional.
+  Invoked upon disconnecting from the server, or when a connection attempt fails.
+  This callback is optional.
+
+  The default implementation logs a warning and returns `{:reconnect, 5_000, state}`.
 
   Returning `{:reconnect, interval_in_ms, new_state}` will attempt a reconnection
   after `interval_in_ms`.
@@ -63,13 +85,13 @@ defmodule Xogmios.ChainSync do
   shut the process down cleanly.
 
   Returning `{:ok, new_state}` will allow the connection to close but keeps
-  process alive.
+  process alive. The process does not reconnect.
   """
   @callback handle_disconnect(reason, state) ::
               {:reconnect, interval_in_ms :: non_neg_integer(), new_state}
               | {:close, reason, new_state}
               | {:ok, new_state}
-            when reason: String.t(), state: term(), new_state: term()
+            when reason: term(), state: term(), new_state: term()
 
   @doc """
   Invoked when a message is sent to the process. This callback is optional.
@@ -92,8 +114,8 @@ defmodule Xogmios.ChainSync do
   # This is important because proxies might close idle connections after a few seconds.
   @keepalive_in_ms 5_000
 
-  # The websocket client library
-  @client :banana_websocket_client
+  # Wraps the websocket client library
+  @client Xogmios.ChainSync.Client
 
   @doc """
   Starts a new Chain Sync process linked to the current process.
@@ -222,7 +244,15 @@ defmodule Xogmios.ChainSync do
       require Logger
 
       def handle_connect(state), do: {:ok, state}
-      def handle_disconnect(_reason, state), do: {:ok, state}
+
+      def handle_disconnect(reason, state) do
+        Logger.warning(
+          "Disconnected from Ogmios: #{inspect(reason)}. Trying reconnection in 5 seconds."
+        )
+
+        {:reconnect, 5_000, state}
+      end
+
       def handle_rollback(_point, state), do: {:ok, :next_block, state}
       defoverridable handle_connect: 1, handle_disconnect: 2, handle_rollback: 2
 
@@ -268,9 +298,22 @@ defmodule Xogmios.ChainSync do
         {:reply, {:text, message}, state}
       end
 
-      def handle_message(%{"method" => "findIntersection"}, state) do
-        message = Messages.next_block_start()
-        {:reply, {:text, message}, state}
+      def handle_message(
+            %{"method" => "findIntersection", "result" => %{"intersection" => point}},
+            state
+          ) do
+        Xogmios.ChainSync.Connection.handle_intersection(point, state)
+      end
+
+      # Without an intersection, the next block is the first block of the chain.
+      # Thus the client must not request it.
+      def handle_message(%{"method" => "findIntersection", "error" => error}, state) do
+        Logger.error(
+          "Ogmios found no intersection with the points of the client. " <>
+            "The connection will close: #{inspect(error)}"
+        )
+
+        {:close, "finished", state}
       end
 
       # This function handles the initial and unique roll backward event as
@@ -305,20 +348,7 @@ defmodule Xogmios.ChainSync do
             },
             state
           ) do
-        case state.handler.handle_rollback(result["point"], state) do
-          {:ok, :next_block, new_state} ->
-            message = Messages.next_block()
-            {:reply, {:text, message}, new_state}
-
-          {:ok, new_state} ->
-            {:ok, new_state}
-
-          {:close, new_state} ->
-            {:close, "finished", new_state}
-
-          response ->
-            Logger.warning("Invalid response #{inspect(response)}")
-        end
+        Xogmios.ChainSync.Connection.handle_backward(result["point"], state)
       end
 
       def handle_message(
@@ -342,20 +372,7 @@ defmodule Xogmios.ChainSync do
           %{"block" => block, "tip" => tip} = result
           block_with_tip = Map.put(block, "current_tip", tip)
 
-          case state.handler.handle_block(block_with_tip, state) do
-            {:ok, :next_block, new_state} ->
-              message = Messages.next_block()
-              {:reply, {:text, message}, new_state}
-
-            {:ok, new_state} ->
-              {:ok, new_state}
-
-            {:close, new_state} ->
-              {:close, "finished", new_state}
-
-            response ->
-              Logger.warning("Invalid response #{inspect(response)}")
-          end
+          Xogmios.ChainSync.Connection.handle_forward(block_with_tip, state)
         end
       end
 

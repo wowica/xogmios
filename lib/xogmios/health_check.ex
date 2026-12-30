@@ -6,11 +6,15 @@ defmodule Xogmios.HealthCheck do
 
   @http_client :httpc
 
+  # Without a timeout, a server that does not answer blocks the connection
+  # process forever.
+  @http_options [timeout: 10_000, connect_timeout: 5_000]
+
   @spec run(url :: String.t()) :: :ok | {:error, String.t()} | {:incomplete, String.t()}
   def run(ogmios_url) do
     url = parse_url(ogmios_url)
 
-    case client().request(:get, {String.to_charlist(url), []}, [], []) do
+    case client().request(:get, {String.to_charlist(url), []}, @http_options, []) do
       {:ok, {{_, status_code, _}, _headers, json_body}} ->
         case status_code do
           200 ->
